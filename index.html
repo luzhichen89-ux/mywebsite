@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>小廚師特調廚房｜多人共創飲品甜點牆</title>
+  <title>小廚師特調廚房｜連線共創飲品甜點牆</title>
   <style>
     * {
       box-sizing: border-box;
@@ -45,10 +45,13 @@
       font-weight: 600;
     }
     #baristaName {
-      width: 112px;
+      width: 108px;
+    }
+    #roomInput {
+      width: 102px;
     }
     #noteInput {
-      width: 185px;
+      width: 170px;
     }
     .flavors {
       display: flex;
@@ -75,7 +78,7 @@
       transform: scale(1.06);
     }
     .btn {
-      padding: 8px 14px;
+      padding: 8px 13px;
       border-radius: 12px;
       border: 2px solid #fdba74;
       background: #ffffff;
@@ -103,6 +106,15 @@
     }
     .btn.blend:hover {
       background: #16a34a;
+    }
+    .room-badge {
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: #fef3c7;
+      border: 2px solid #f59e0b;
+      color: #92400e;
+      font-size: 12px;
+      font-weight: 800;
     }
     .main-grid {
       flex: 1;
@@ -144,6 +156,7 @@
       display: flex;
       justify-content: space-between;
       gap: 8px;
+      flex-wrap: wrap;
     }
     .log-card h2 {
       margin: 0 0 12px;
@@ -182,7 +195,12 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">LITTLE CHEF <span>KITCHEN</span>｜寶寶風特調廚房</div>
+    <div class="brand">LITTLE CHEF <span>KITCHEN</span>｜連線特調廚房</div>
+    <span id="roomBadge" class="room-badge">本機同步模式</span>
+
+    <input id="roomInput" type="text" maxlength="16" placeholder="房間碼" title="輸入房間碼後按進入" />
+    <button id="joinRoomBtn" class="btn" type="button">進入房間</button>
+    <button id="copyLinkBtn" class="btn" type="button">複製邀請連結</button>
 
     <input id="baristaName" type="text" value="小廚師 1" maxlength="12" placeholder="暱稱" />
 
@@ -197,6 +215,7 @@
     <input id="noteInput" type="text" maxlength="24" placeholder="幫這杯取名字..." />
     <button id="addBtn" class="btn primary" type="button">放進料理杯</button>
     <button id="blendBtn" class="btn blend" type="button">攪拌成特調</button>
+    <button id="modeBtn" class="btn" type="button">模式：自由調</button>
     <button id="clearBtn" class="btn" type="button">重新料理</button>
   </header>
 
@@ -210,15 +229,48 @@
     </section>
 
     <aside class="log-card">
-      <h2>廚房特調紀錄簿</h2>
+      <h2>連線特調紀錄簿</h2>
       <ul id="logList" class="log-list"></ul>
     </aside>
   </main>
 
-  <script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+    import {
+      getDatabase,
+      ref,
+      set,
+      onValue,
+      off
+    } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+
+    // 把 Firebase Console 的設定貼在這裡；未替換時會自動退回同裝置 BroadcastChannel
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT.firebaseapp.com",
+      databaseURL: "https://YOUR_PROJECT-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "YOUR_PROJECT",
+      storageBucket: "YOUR_PROJECT.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+    const params = new URLSearchParams(window.location.search);
+    const sanitizeRoom = (v) => (v || "kitchen1").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 16) || "kitchen1";
+
+    let roomId = sanitizeRoom(params.get("room"));
+    const useCloud = firebaseConfig.apiKey !== "YOUR_API_KEY";
+
+    const roomInput = document.getElementById("roomInput");
+    const joinRoomBtn = document.getElementById("joinRoomBtn");
+    const copyLinkBtn = document.getElementById("copyLinkBtn");
+    const roomBadge = document.getElementById("roomBadge");
+    const modeBtn = document.getElementById("modeBtn");
+
+    roomInput.value = roomId;
+
     const canvas = document.getElementById("barCanvas");
     const ctx = canvas.getContext("2d");
-    const channel = new BroadcastChannel("yzu_sweet_bar_channel");
 
     const nameInput = document.getElementById("baristaName");
     const noteInput = document.getElementById("noteInput");
@@ -237,6 +289,76 @@
     let isBlending = false;
     let blendTimer = 0;
     let blendedDrink = null;
+    let lastBlendAt = 0;
+    let challengeMode = false; // false: 自由調, true: 集滿 5 樣才能攪拌
+    const targetCount = 5;
+
+    let db = null;
+    let roomRef = null;
+    let activeListener = null;
+    let channel = null;
+
+    if (useCloud) {
+      const app = initializeApp(firebaseConfig);
+      db = getDatabase(app);
+    }
+
+    function bindRoom(nextRoomId) {
+      roomId = sanitizeRoom(nextRoomId);
+      roomInput.value = roomId;
+
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set("room", roomId);
+      window.history.replaceState({}, "", nextUrl.toString());
+
+      roomBadge.textContent = useCloud ? `連線房間：${roomId}` : `本機房間：${roomId}`;
+
+      if (useCloud && db) {
+        if (roomRef && activeListener) {
+          off(roomRef, "value", activeListener);
+        }
+        roomRef = ref(db, `rooms/${roomId}`);
+        activeListener = (snapshot) => {
+          applyRoomState(snapshot.val());
+        };
+        onValue(roomRef, activeListener);
+      } else {
+        if (channel) {
+          channel.close();
+        }
+        channel = new BroadcastChannel(`yzu_sweet_bar_${roomId}`);
+        channel.addEventListener("message", (event) => {
+          if (event.data && event.data.type === "state") {
+            applyRoomState(event.data.payload);
+          }
+        });
+      }
+    }
+
+    joinRoomBtn.addEventListener("click", () => {
+      bindRoom(roomInput.value);
+      cupStatus.textContent = `已切換到房間「${roomId}」，等待同步中...`;
+    });
+
+    copyLinkBtn.addEventListener("click", async () => {
+      const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}`;
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        cupStatus.textContent = `已複製邀請連結：${shareUrl}`;
+      } catch {
+        cupStatus.textContent = `請手動複製網址：${shareUrl}`;
+      }
+    });
+
+    function updateModeLabel() {
+      modeBtn.textContent = challengeMode ? `模式：集滿 ${targetCount} 樣` : "模式：自由調";
+    }
+
+    modeBtn.addEventListener("click", () => {
+      challengeMode = !challengeMode;
+      updateModeLabel();
+      syncRoomState();
+    });
 
     const cup = {
       x: canvas.width / 2 - 82,
@@ -322,7 +444,103 @@
       });
     }
 
-    function addIngredient(x, y, flavorType, flavorName, color, user, customTitle, broadcast = true) {
+    function syncRoomState() {
+      const payload = {
+        drops: drops.map((d) => ({
+          x: d.targetX,
+          y: d.targetY,
+          targetX: d.targetX,
+          targetY: d.targetY,
+          type: d.type,
+          flavorName: d.flavorName,
+          color: d.color,
+          tilt: d.tilt
+        })),
+        blendedDrink: blendedDrink
+          ? {
+              color: blendedDrink.color,
+              name: blendedDrink.name,
+              blendAt: blendedDrink.blendAt
+            }
+          : null,
+        challengeMode,
+        logs: logs.slice(0, 30),
+        updatedAt: Date.now()
+      };
+
+      if (useCloud && roomRef) {
+        set(roomRef, payload).catch((err) => {
+          console.error(err);
+          cupStatus.textContent = "雲端同步失敗，請檢查 Firebase 規則或設定";
+        });
+      } else if (channel) {
+        channel.postMessage({ type: "state", payload });
+      }
+    }
+
+    function applyRoomState(data) {
+      if (!data) {
+        drops = [];
+        logs = [];
+        blendedDrink = null;
+        isBlending = false;
+        blendTimer = 0;
+        challengeMode = false;
+        updateModeLabel();
+        bubbleCount.textContent = "已放進 0 樣食材";
+        cupStatus.textContent = "點一下廚房料理杯或桌面，把食材放進去吧！";
+        renderLogs();
+        return;
+      }
+
+      challengeMode = Boolean(data.challengeMode);
+      updateModeLabel();
+
+      const incomingDrops = Array.isArray(data.drops) ? data.drops : [];
+      drops = incomingDrops.map((d) => ({
+        ...d,
+        x: d.x ?? d.targetX,
+        y: d.y ?? d.targetY
+      }));
+
+      logs = Array.isArray(data.logs) ? data.logs : [];
+      bubbleCount.textContent = challengeMode
+        ? `已放進 ${drops.length} / ${targetCount} 樣食材`
+        : `已放進 ${drops.length} 樣食材`;
+      renderLogs();
+
+      if (data.blendedDrink) {
+        const isNewBlend = data.blendedDrink.blendAt && data.blendedDrink.blendAt !== lastBlendAt;
+        blendedDrink = {
+          color: data.blendedDrink.color,
+          name: data.blendedDrink.name,
+          blendAt: data.blendedDrink.blendAt || 0,
+          fillLevel: isNewBlend ? 0 : (blendedDrink ? blendedDrink.fillLevel : 1)
+        };
+        if (isNewBlend) {
+          lastBlendAt = data.blendedDrink.blendAt;
+          isBlending = true;
+          blendTimer = 54;
+          spawnSparkles(cup.x + cup.w / 2, cup.y + cup.h / 2, "#fbbf24", 16);
+          cupStatus.textContent = `咕嚕咕嚕～正在攪拌「${blendedDrink.name}」！`;
+        } else {
+          cupStatus.textContent = `完成「${blendedDrink.name}」！超好喝的樣子～`;
+        }
+      } else {
+        blendedDrink = null;
+        isBlending = false;
+        blendTimer = 0;
+        if (challengeMode && drops.length < targetCount) {
+          cupStatus.textContent = `連線挑戰中：還差 ${targetCount - drops.length} 樣食材才能攪拌！`;
+        } else {
+          cupStatus.textContent = drops.length
+            ? "食材在杯子裡囉！按「攪拌成特調」變身吧！"
+            : "點一下廚房料理杯或桌面，把食材放進去吧！";
+        }
+      }
+    }
+
+    function addIngredient(x, y, flavorType, flavorName, color, user, customTitle) {
       if (blendedDrink) {
         blendedDrink = null;
       }
@@ -346,27 +564,23 @@
       logs.unshift({ kind: "add", user, title, color });
       logs = logs.slice(0, 30);
 
-      bubbleCount.textContent = `已放進 ${drops.length} 樣食材`;
-      cupStatus.textContent = "食材在杯子裡囉！按「攪拌成特調」變身吧！";
+      bubbleCount.textContent = challengeMode
+        ? `已放進 ${drops.length} / ${targetCount} 樣食材`
+        : `已放進 ${drops.length} 樣食材`;
+      cupStatus.textContent = challengeMode && drops.length < targetCount
+        ? `已放進 ${drops.length} 樣，還差 ${targetCount - drops.length} 樣就能攪拌！`
+        : "食材在杯子裡囉！按「攪拌成特調」變身吧！";
       renderLogs();
-
-      if (broadcast) {
-        channel.postMessage({
-          type: "add",
-          x,
-          y,
-          flavorType,
-          flavorName,
-          color,
-          user,
-          customTitle: title
-        });
-      }
+      syncRoomState();
     }
 
-    function triggerBlend(user, broadcast = true) {
+    function triggerBlend(user) {
       if (!drops.length && !blendedDrink) {
         cupStatus.textContent = "先放幾樣布丁、草莓奶霜或氣泡果汁進杯子再攪拌喔！";
+        return;
+      }
+      if (challengeMode && drops.length < targetCount) {
+        cupStatus.textContent = `挑戰模式需集滿 ${targetCount} 樣食材（目前 ${drops.length} 樣）！`;
         return;
       }
       const palette = drops.length
@@ -379,12 +593,15 @@
       const drinkName = uniqueNames.length
         ? `${uniqueNames.slice(0, 2).join("＋")}魔法特調`
         : "彩虹歡樂特調";
+      const blendAt = Date.now();
 
+      lastBlendAt = blendAt;
       isBlending = true;
       blendTimer = 54;
       blendedDrink = {
         color: mixedColor,
         name: drinkName,
+        blendAt,
         fillLevel: 0
       };
       spawnSparkles(cup.x + cup.w / 2, cup.y + cup.h / 2, "#fbbf24", 16);
@@ -393,28 +610,20 @@
       logs.unshift({ kind: "blend", user, title: drinkName, color: mixedColor });
       logs = logs.slice(0, 30);
       renderLogs();
-
-      if (broadcast) {
-        channel.postMessage({
-          type: "blend",
-          user
-        });
-      }
+      syncRoomState();
     }
 
-    function clearBar(broadcast = true) {
+    function clearBar() {
       drops = [];
       logs = [];
       sparkles = [];
       blendedDrink = null;
       isBlending = false;
       blendTimer = 0;
-      bubbleCount.textContent = "已放進 0 樣食材";
+      bubbleCount.textContent = challengeMode ? `已放進 0 / ${targetCount} 樣食材` : "已放進 0 樣食材";
       cupStatus.textContent = "點一下廚房料理杯或桌面，把食材放進去吧！";
       renderLogs();
-      if (broadcast) {
-        channel.postMessage({ type: "clear" });
-      }
+      syncRoomState();
     }
 
     canvas.addEventListener("click", (e) => {
@@ -423,7 +632,7 @@
       const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
       const user = (nameInput.value || "小廚師").trim();
       const customTitle = noteInput.value.trim();
-      addIngredient(x, y, selectedFlavor.type, selectedFlavor.name, selectedFlavor.color, user, customTitle, true);
+      addIngredient(x, y, selectedFlavor.type, selectedFlavor.name, selectedFlavor.color, user, customTitle);
       if (customTitle) noteInput.value = "";
     });
 
@@ -432,13 +641,13 @@
       const customTitle = noteInput.value.trim();
       const startX = 110 + Math.random() * (canvas.width - 220);
       const startY = 58;
-      addIngredient(startX, startY, selectedFlavor.type, selectedFlavor.name, selectedFlavor.color, user, customTitle, true);
+      addIngredient(startX, startY, selectedFlavor.type, selectedFlavor.name, selectedFlavor.color, user, customTitle);
       if (customTitle) noteInput.value = "";
     });
 
     blendBtn.addEventListener("click", () => {
       const user = (nameInput.value || "小廚師").trim();
-      triggerBlend(user, true);
+      triggerBlend(user);
     });
 
     noteInput.addEventListener("keydown", (e) => {
@@ -447,19 +656,7 @@
       }
     });
 
-    clearBtn.addEventListener("click", () => clearBar(true));
-
-    channel.addEventListener("message", (event) => {
-      const msg = event.data;
-      if (!msg) return;
-      if (msg.type === "add") {
-        addIngredient(msg.x, msg.y, msg.flavorType, msg.flavorName, msg.color, msg.user, msg.customTitle, false);
-      } else if (msg.type === "blend") {
-        triggerBlend(msg.user || "小夥伴", false);
-      } else if (msg.type === "clear") {
-        clearBar(false);
-      }
-    });
+    clearBtn.addEventListener("click", () => clearBar());
 
     function drawKitchenBackdrop() {
       ctx.fillStyle = "#fffdf7";
@@ -721,6 +918,7 @@
       requestAnimationFrame(drawBar);
     }
 
+    bindRoom(roomId);
     drawBar();
   </script>
 </body>
