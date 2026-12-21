@@ -182,7 +182,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">LITTLE CHEF <span>KITCHEN</span>｜小廚師特調廚房</div>
+    <div class="brand">LITTLE CHEF <span>KITCHEN</span>｜寶寶風特調廚房</div>
 
     <input id="baristaName" type="text" value="小廚師 1" maxlength="12" placeholder="暱稱" />
 
@@ -232,6 +232,7 @@
 
     let selectedFlavor = { type: "soda", name: "氣泡果汁", color: "#38bdf8" };
     let drops = [];
+    let logs = [];
     let sparkles = [];
     let isBlending = false;
     let blendTimer = 0;
@@ -284,6 +285,13 @@
       return `rgb(${r}, ${g}, ${b})`;
     }
 
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
     function spawnSparkles(centerX, centerY, color, count = 8) {
       for (let i = 0; i < count; i++) {
         const a = (Math.PI * 2 * i) / count + Math.random() * 0.4;
@@ -298,6 +306,20 @@
           color
         });
       }
+    }
+
+    function renderLogs() {
+      logList.innerHTML = "";
+      logs.forEach((item) => {
+        const li = document.createElement("li");
+        li.className = "log-item";
+        if (item.kind === "blend") {
+          li.innerHTML = `<span class="tag-dot" style="background:${item.color}"></span><span><strong>${escapeHtml(item.user)}</strong> 攪拌出「<strong>${escapeHtml(item.title)}</strong>」</span>`;
+        } else {
+          li.innerHTML = `<span class="tag-dot" style="background:${item.color}"></span><span><strong>${escapeHtml(item.user)}</strong> 放進「${escapeHtml(item.title)}」</span>`;
+        }
+        logList.appendChild(li);
+      });
     }
 
     function addIngredient(x, y, flavorType, flavorName, color, user, customTitle, broadcast = true) {
@@ -321,13 +343,12 @@
       spawnSparkles(x, y, color, 5);
 
       const title = customTitle || flavorName;
+      logs.unshift({ kind: "add", user, title, color });
+      logs = logs.slice(0, 30);
+
       bubbleCount.textContent = `已放進 ${drops.length} 樣食材`;
       cupStatus.textContent = "食材在杯子裡囉！按「攪拌成特調」變身吧！";
-
-      const li = document.createElement("li");
-      li.className = "log-item";
-      li.innerHTML = `<span class="tag-dot" style="background:${color}"></span><span><strong>${escapeHtml(user)}</strong> 放進「${escapeHtml(title)}」</span>`;
-      logList.prepend(li);
+      renderLogs();
 
       if (broadcast) {
         channel.postMessage({
@@ -359,7 +380,7 @@
         ? `${uniqueNames.slice(0, 2).join("＋")}魔法特調`
         : "彩虹歡樂特調";
 
-    isBlending = true;
+      isBlending = true;
       blendTimer = 54;
       blendedDrink = {
         color: mixedColor,
@@ -369,10 +390,9 @@
       spawnSparkles(cup.x + cup.w / 2, cup.y + cup.h / 2, "#fbbf24", 16);
       cupStatus.textContent = `咕嚕咕嚕～正在攪拌「${drinkName}」！`;
 
-      const li = document.createElement("li");
-      li.className = "log-item";
-      li.innerHTML = `<span class="tag-dot" style="background:${mixedColor}"></span><span><strong>${escapeHtml(user)}</strong> 攪拌出「<strong>${escapeHtml(drinkName)}</strong>」</span>`;
-      logList.prepend(li);
+      logs.unshift({ kind: "blend", user, title: drinkName, color: mixedColor });
+      logs = logs.slice(0, 30);
+      renderLogs();
 
       if (broadcast) {
         channel.postMessage({
@@ -382,11 +402,19 @@
       }
     }
 
-    function escapeHtml(str) {
-      return String(str)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
+    function clearBar(broadcast = true) {
+      drops = [];
+      logs = [];
+      sparkles = [];
+      blendedDrink = null;
+      isBlending = false;
+      blendTimer = 0;
+      bubbleCount.textContent = "已放進 0 樣食材";
+      cupStatus.textContent = "點一下廚房料理杯或桌面，把食材放進去吧！";
+      renderLogs();
+      if (broadcast) {
+        channel.postMessage({ type: "clear" });
+      }
     }
 
     canvas.addEventListener("click", (e) => {
@@ -418,20 +446,6 @@
         addBtn.click();
       }
     });
-
-    function clearBar(broadcast = true) {
-      drops = [];
-      sparkles = [];
-      blendedDrink = null;
-      isBlending = false;
-      blendTimer = 0;
-      logList.innerHTML = "";
-      bubbleCount.textContent = "已放進 0 樣食材";
-      cupStatus.textContent = "點一下廚房料理杯或桌面，把食材放進去吧！";
-      if (broadcast) {
-        channel.postMessage({ type: "clear" });
-      }
-    }
 
     clearBtn.addEventListener("click", () => clearBar(true));
 
